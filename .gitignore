@@ -1,0 +1,6 @@
+.env
+research.db
+output/
+__pycache__/
+*.pyc
+.claude/

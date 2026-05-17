@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Deep Research Agent</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{--bg:#080b14;--s1:#0f1320;--s2:#161c2e;--bdr:#1e2540;--acc:#7c6fff;--acc2:#a78bfa;--grn:#4ade80;--yel:#fbbf24;--red:#f87171;--txt:#e2e8f0;--mut:#64748b}
+body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--txt);height:100vh;display:flex;flex-direction:column;overflow:hidden;font-size:14px}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+header{background:var(--s1);border-bottom:1px solid var(--bdr);padding:10px 18px;display:flex;align-items:center;gap:14px;flex-shrink:0}
+h1{font-size:15px;font-weight:700;background:linear-gradient(135deg,var(--acc),var(--acc2));-webkit-background-clip:text;-webkit-text-fill-color:transparent;letter-spacing:-.3px}
+#depth-wrap{display:flex;gap:2px;background:var(--bg);border:1px solid var(--bdr);border-radius:8px;padding:3px}
+#depth-wrap button{padding:4px 13px;border:none;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;background:transparent;color:var(--mut);transition:all .18s;font-family:inherit}
+#depth-wrap button.on{background:var(--acc);color:#fff;box-shadow:0 0 12px #7c6fff44}
+#sbadge{padding:3px 10px;border-radius:20px;font-size:11px;font-weight:600;text-transform:uppercase;margin-left:auto}
+.sp{background:#1a2a1a;color:var(--grn)}.se{background:#2a2510;color:var(--yel);animation:pu 2s infinite}.sr{background:#1a1830;color:var(--acc2)}
+@keyframes pu{0%,100%{opacity:1}50%{opacity:.6}}
+.lay{flex:1;display:flex;overflow:hidden}
+.sb{width:232px;background:var(--s1);border-right:1px solid var(--bdr);display:flex;flex-direction:column;flex-shrink:0}
+.sbh{padding:11px;border-bottom:1px solid var(--bdr)}
+.sbh button{width:100%;padding:8px;background:linear-gradient(135deg,var(--acc),#6c5ce7);color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;font-family:inherit}
+.sbh button:hover{opacity:.88}
+#slist{flex:1;overflow-y:auto;padding:7px}
+.si{padding:8px 10px;border-radius:8px;cursor:pointer;margin-bottom:3px;display:flex;justify-content:space-between;align-items:center;transition:background .15s}
+.si:hover{background:var(--s2)}.si.on{background:var(--s2);border:1px solid #7c6fff33}
+.sit{font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:158px}
+.sid{color:var(--mut);cursor:pointer;font-size:17px;padding:0 3px;line-height:1}.sid:hover{color:var(--red)}
+.main{flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0}
+#pbar{padding:9px 14px;background:var(--s1);border-bottom:1px solid var(--bdr);display:none}
+#pbar textarea{width:100%;height:68px;background:var(--bg);border:1px solid var(--bdr);border-radius:8px;color:var(--txt);padding:8px 10px;font-family:inherit;font-size:13px;resize:none;outline:none;transition:border-color .2s}
+#pbar textarea:focus{border-color:var(--acc)}
+.pa{display:flex;gap:8px;margin-top:7px;align-items:center}
+#bex{padding:6px 18px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;font-family:inherit;transition:opacity .2s}
+#bex:hover{opacity:.87}#bex:disabled{background:var(--s2);color:var(--mut);cursor:not-allowed}
+#bcp{padding:6px 13px;background:var(--s2);color:var(--acc2);border:1px solid var(--bdr);border-radius:8px;cursor:pointer;font-size:13px;font-family:inherit}
+#dlabel{font-size:12px;color:var(--mut);margin-left:auto}
+#pgwrap{height:3px;background:var(--bdr);display:none}
+#pgbar{height:3px;background:linear-gradient(90deg,var(--acc),var(--acc2));width:0%;transition:width .6s ease}
+#chat{flex:1;overflow-y:auto;padding:13px;display:flex;flex-direction:column;gap:5px}
+.mg{padding:8px 12px;border-radius:10px;max-width:92%;font-size:13px;line-height:1.55;word-wrap:break-word;white-space:pre-wrap}
+.user{background:#1e2a4a;border:1px solid #2d3f6a;align-self:flex-end}
+.assistant{background:var(--s2);border:1px solid var(--bdr)}
+.system{background:#0d1a10;color:#86efac;font-size:12px;font-family:monospace;max-width:100%;border-radius:6px}
+.event{background:#0a1018;color:#94a3b8;font-size:11.5px;font-family:monospace;max-width:100%;padding:4px 10px;border-left:2px solid var(--bdr);border-radius:0 6px 6px 0}
+.tool{background:#0a1018;color:#7dd3fc;font-size:11px;font-family:monospace;padding:3px 10px;border-left:2px solid #1e40af;border-radius:0 5px 5px 0;max-width:100%}
+.error{background:#1a0a0a;color:var(--red);font-size:12px;max-width:100%}
+#stbar{padding:5px 14px;background:var(--s1);border-top:1px solid var(--bdr);font-size:11.5px;color:var(--mut);display:flex;gap:16px;flex-shrink:0}
+#ibar{padding:9px 14px;background:var(--s1);border-top:1px solid var(--bdr);display:flex;gap:8px;flex-shrink:0}
+#ibar input{flex:1;padding:8px 12px;background:var(--bg);border:1px solid var(--bdr);border-radius:8px;color:var(--txt);font-size:13px;outline:none;font-family:inherit;transition:border-color .2s}
+#ibar input:focus{border-color:var(--acc)}
+#bsend{padding:8px 20px;background:var(--acc);color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;font-family:inherit}
+#bsend:hover{opacity:.87}#bsend:disabled{background:var(--s2);color:var(--mut);cursor:not-allowed}
+#opanel{width:45%;background:var(--s1);border-left:1px solid var(--bdr);display:none;flex-direction:column;flex-shrink:0}
+#opanel.show{display:flex}
+#ohdr{padding:10px 14px;border-bottom:1px solid var(--bdr);display:flex;justify-content:space-between;align-items:center;flex-shrink:0}
+#ohdr h3{font-size:13px;font-weight:600;color:var(--acc2)}
+#ohdr button{background:none;border:none;color:var(--mut);cursor:pointer;font-size:18px}
+#flist{padding:8px 14px;border-bottom:1px solid var(--bdr);display:flex;flex-wrap:wrap;gap:6px;flex-shrink:0;min-height:36px}
+.fi{font-size:12px;padding:3px 10px;background:var(--s2);border:1px solid var(--bdr);border-radius:6px;display:flex;align-items:center;gap:6px}
+.fi a{color:var(--acc2)}.vb{color:var(--grn);cursor:pointer;font-size:11px;font-weight:700}
+#rview{flex:1;overflow-y:auto;padding:16px;font-size:13.5px;line-height:1.7}
+#rview h1{font-size:20px;color:var(--acc2);margin:0 0 14px}
+#rview h2{font-size:16px;color:var(--acc);margin:20px 0 8px;border-bottom:1px solid var(--bdr);padding-bottom:4px}
+#rview h3{font-size:14px;color:var(--acc2);margin:14px 0 6px}
+#rview p{margin-bottom:10px;color:#cbd5e1}
+#rview table{border-collapse:collapse;width:100%;margin:10px 0;font-size:12px}
+#rview th,#rview td{border:1px solid var(--bdr);padding:6px 9px}
+#rview th{background:var(--s2);color:var(--acc2)}
+#rview ul,#rview ol{padding-left:20px;margin-bottom:10px;color:#cbd5e1}
+#rview li{margin-bottom:4px}
+#rview code{background:var(--s2);padding:1px 5px;border-radius:4px;font-size:12px;color:#93c5fd}
+#rview blockquote{border-left:3px solid var(--acc);padding-left:12px;color:var(--mut);font-style:italic;margin:10px 0}
+#rview a{color:var(--acc2)}
+</style>
+</head>
+<body>
+<header>
+  <h1>⬡ Deep Research Agent</h1>
+  <div id="depth-wrap">
+    <button id="dq" onclick="setDepth('quick')">⚡ Quick</button>
+    <button id="dr" onclick="setDepth('regular')">◎ Regular</button>
+    <button id="dd" class="on" onclick="setDepth('deep')">◈ Deep</button>
+  </div>
+  <span id="sbadge">No Session</span>
+</header>
+<div class="lay">
+  <div class="sb">
+    <div class="sbh"><button onclick="newSess()">+ New Session</button></div>
+    <div id="slist"></div>
+  </div>
+  <div class="main">
+    <div id="pbar">
+      <textarea id="pinput" placeholder="Enter your research question or plan..."></textarea>
+      <div class="pa">
+        <button id="bex" onclick="execRes()">▶ Execute Research</button>
+        <button id="bcp" onclick="chatPlan()">💬 Chat</button>
+        <span id="dlabel">Deep · 250 searches</span>
+      </div>
+    </div>
+    <div id="pgwrap"><div id="pgbar"></div></div>
+    <div id="chat"></div>
+    <div id="stbar">
+      <span id="ss">🔍 0 searches</span>
+      <span id="sr">📋 Round —</span>
+      <span id="sf">📄 0 files</span>
+      <span id="st"></span>
+    </div>
+    <div id="ibar">
+      <input id="minput" placeholder="Ask a follow-up question…" onkeydown="if(event.key==='Enter')sendMsg()">
+      <button id="bsend" onclick="sendMsg()">Send</button>
+    </div>
+  </div>
+  <div id="opanel">
+    <div id="ohdr"><h3>📄 Output Files</h3><button onclick="document.getElementById('opanel').classList.remove('show')">×</button></div>
+    <div id="flist"></div>
+    <div id="rview"><p style="color:var(--mut);text-align:center;padding-top:40px">Run research to generate a report.</p></div>
+  </div>
+</div>
+<script>
+const API='http://localhost:8000';
+const DEPTHS={quick:{label:'Quick',n:20},regular:{label:'Regular',n:100},deep:{label:'Deep',n:250}};
+let sess=null,running=false,dep='deep',t0=null;
+
+function setDepth(d){
+  dep=d;
+  ['q','r','d'].forEach((k,i)=>document.getElementById('d'+k).classList.toggle('on',['quick','regular','deep'][i]===d));
+  const {label,n}=DEPTHS[d];
+  document.getElementById('dlabel').textContent=label+' · '+n+' searches';
+}
+
+async function api(path,opts={}){
+  const r=await fetch(API+path,{headers:{'Content-Type':'application/json'},...opts});
+  if(!r.ok){const b=await r.text();throw new Error('HTTP '+r.status+': '+b.slice(0,200));}
+  return r;
+}
+
+async function newSess(){
+  const title=prompt('Session title:','New Research');
+  if(!title)return;
+  try{
+    const r=await api('/api/sessions',{method:'POST',body:JSON.stringify({title})});
+    const s=await r.json();
+    await loadSessions();selectSess(s.id);
+  }catch(e){alert('Error: '+e.message);}
+}
+
+async function loadSessions(){
+  try{
+    const d=await (await fetch(API+'/api/sessions')).json();
+    const el=document.getElementById('slist');el.innerHTML='';
+    for(const s of [...d.sessions].reverse()){
+      const div=document.createElement('div');
+      div.className='si'+(s.id===sess?' on':'');
+      div.innerHTML='<span class="sit" title="'+s.title+'">'+s.title+'</span><span class="sid" onclick="event.stopPropagation();delSess(\''+s.id+'\')">×</span>';
+      div.onclick=()=>selectSess(s.id);
+      el.appendChild(div);
+    }
+  }catch{}
+}
+
+async function selectSess(id){
+  sess=id;
+  try{
+    const s=await (await fetch(API+'/api/sessions/'+id)).json();
+    setBadge(s.state);
+    document.getElementById('pbar').style.display=s.state!=='executing'?'block':'none';
+    const ca=document.getElementById('chat');ca.innerHTML='';
+    const md=await (await fetch(API+'/api/sessions/'+id+'/messages')).json();
+    for(const m of md.messages)if(m.role==='user'||m.role==='assistant')addMsg(m.role,m.content);
+    resetStats();loadOutputs();
+  }catch(e){addMsg('error','Failed to load: '+e.message);}
+  loadSessions();
+}
+
+async function delSess(id){
+  if(!confirm('Delete this session?'))return;
+  await fetch(API+'/api/sessions/'+id,{method:'DELETE'});
+  if(sess===id){
+    sess=null;
+    document.getElementById('chat').innerHTML='';
+    document.getElementById('pbar').style.display='none';
+    setBadge(null);
+  }
+  loadSessions();
+}
+
+function setBadge(state){
+  const b=document.getElementById('sbadge');
+  b.textContent=state||'No Session';
+  b.className=state?{'planning':'sp','executing':'se','presentation':'sr'}[state]||'':'';
+}
+
+async function sendMsg(){
+  const inp=document.getElementById('minput'),msg=inp.value.trim();
+  if(!msg||!sess)return;inp.value='';
+  addMsg('user',msg);
+  const lm=addMsg('system','Thinking…');
+  try{
+    const r=await api('/api/sessions/'+sess+'/chat',{method:'POST',body:JSON.stringify({message:msg})});
+    const d=await r.json();
+    lm.remove();addMsg('assistant',d.reply);
+    setBadge(d.state);
+    document.getElementById('pbar').style.display=d.state!=='executing'?'block':'none';
+  }catch(e){lm.remove();addMsg('error','Error: '+e.message);}
+}
+
+function chatPlan(){
+  const p=document.getElementById('pinput').value.trim();
+  if(!p){alert('Enter a plan first');return;}
+  document.getElementById('minput').value=p;sendMsg();
+}
+
+async function execRes(){
+  if(!sess){alert('Select or create a session first');return;}
+  if(running)return;
+  const plan=document.getElementById('pinput').value.trim();
+  if(!plan){alert('Enter a research plan first');return;}
+  running=true;t0=Date.now();
+  document.getElementById('bex').disabled=true;
+  document.getElementById('bsend').disabled=true;
+  document.getElementById('pbar').style.display='none';
+  document.getElementById('pgwrap').style.display='block';
+  document.getElementById('pgbar').style.width='2%';
+  document.getElementById('chat').innerHTML='';
+  const {label,n}=DEPTHS[dep];
+  addMsg('system','Starting '+label+' research (target: '+n+' searches)…');
+  try{
+    const r=await fetch(API+'/api/sessions/'+sess+'/execute',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({plan,depth:dep}),
+    });
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    const reader=r.body.getReader(),dec=new TextDecoder();
+    let buf='',et='';
+    while(true){
+      const{done,value}=await reader.read();if(done)break;
+      buf+=dec.decode(value,{stream:true});
+      const lines=buf.split('\n');buf=lines.pop()||'';
+      for(const line of lines){
+        if(line.startsWith('event: '))et=line.slice(7).trim();
+        else if(line.startsWith('data: ')&&et){
+          try{onEvt(et,JSON.parse(line.slice(6)));}catch{}et='';
+        }
+      }
+    }
+  }catch(e){addMsg('error','Connection error: '+e.message);}
+  document.getElementById('pgbar').style.width='100%';
+  setTimeout(()=>document.getElementById('pgwrap').style.display='none',900);
+  running=false;
+  document.getElementById('bex').disabled=false;
+  document.getElementById('bsend').disabled=false;
+  document.getElementById('pbar').style.display='block';
+  setBadge('presentation');loadOutputs();
+  addMsg('system','✓ Research complete!');
+}
+
+function onEvt(type,data){
+  const target=DEPTHS[dep].n;
+  if(type==='text'){
+    const c=data.content||data.text||'';
+    const rm=c.match(/round (\d+)\/(\d+)/i);
+    if(rm)document.getElementById('sr').textContent='📋 Round '+rm[1]+'/'+rm[2];
+    const sm=c.match(/Total: (\d+)\/\d+ searches/)||c.match(/(\d+)\/\d+ searches/);
+    if(sm){
+      const n=parseInt(sm[1]);
+      document.getElementById('ss').textContent='🔍 '+n+' searches';
+      document.getElementById('pgbar').style.width=Math.min(93,n/target*100)+'%';
+    }
+    if(c.trim().length>3)addMsg('event',c.trim());
+  }else if(type==='tool_call'){
+    const q=data.args&&data.args.query?' → "'+data.args.query.slice(0,55)+'"':'';
+    addMsg('tool','⚡ ['+(data.agent_id||'lead')+'] '+data.tool+q);
+  }else if(type==='file_created'){
+    const fc=parseInt(document.getElementById('sf').textContent)||0;
+    document.getElementById('sf').textContent='📄 '+(fc+1)+' files';
+    addMsg('system','✓ '+data.filename+' saved ('+(((data.size||0)/1024).toFixed(1))+'KB)');
+    if(data.filename==='report.md')setTimeout(viewReport,600);
+  }else if(type==='error'){
+    addMsg('error','⚠ '+(data.message||data.text||'Unknown error'));
+  }else if(type==='state_change'){
+    setBadge(data.to);
+  }
+  if(t0){
+    const e=Math.floor((Date.now()-t0)/1000);
+    document.getElementById('st').textContent='⏱ '+Math.floor(e/60)+'m'+(e%60)+'s';
+  }
+  document.getElementById('chat').scrollTop=99999;
+}
+
+async function loadOutputs(){
+  if(!sess)return;
+  try{
+    const d=await (await fetch(API+'/api/sessions/'+sess+'/outputs')).json();
+    const fl=document.getElementById('flist');fl.innerHTML='';
+    document.getElementById('sf').textContent='📄 '+d.outputs.length+' files';
+    for(const o of d.outputs){
+      const url=API+'/api/sessions/'+sess+'/outputs/'+o.filename;
+      const div=document.createElement('div');div.className='fi';
+      div.innerHTML='<a href="'+url+'" target="_blank">'+o.filename+'</a><span style="color:var(--mut)">'+(o.file_size/1024).toFixed(1)+'KB</span>';
+      if(o.filename==='report.md'){
+        const s=document.createElement('span');s.className='vb';s.textContent='View';
+        s.onclick=viewReport;div.appendChild(s);
+      }
+      fl.appendChild(div);
+    }
+    if(d.outputs.length>0)document.getElementById('opanel').classList.add('show');
+  }catch{}
+}
+
+async function viewReport(){
+  if(!sess)return;
+  try{
+    const txt=await (await fetch(API+'/api/sessions/'+sess+'/outputs/report.md')).text();
+    document.getElementById('rview').innerHTML=marked.parse(txt);
+    document.getElementById('opanel').classList.add('show');
+  }catch{document.getElementById('rview').innerHTML='<p style="color:var(--red)">Failed to load report.</p>';}
+}
+
+function addMsg(type,content){
+  const ca=document.getElementById('chat');
+  const d=document.createElement('div');
+  d.className='mg '+type;d.textContent=content;
+  ca.appendChild(d);ca.scrollTop=99999;
+  return d;
+}
+
+function resetStats(){
+  document.getElementById('ss').textContent='🔍 0 searches';
+  document.getElementById('sr').textContent='📋 Round —';
+  document.getElementById('sf').textContent='📄 0 files';
+  document.getElementById('st').textContent='';
+}
+
+setDepth('deep');loadSessions();
+</script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+openai>=2.36.0
+httpx>=0.28.0
+python-dotenv>=1.2.0
+certifi>=2024.0.0
+tavily-python>=0.7.0
+exa-py>=2.13.0
+fastapi>=0.115.0
+uvicorn[standard]>=0.34.0
+aiosqlite>=0.20.0
+sse-starlette>=2.0.0
+numpy>=1.26.0
+pandas>=2.2.0
+matplotlib>=3.9.0
+scipy>=1.14.0
+pydantic>=2.10.0
