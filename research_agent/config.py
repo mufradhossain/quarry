@@ -59,6 +59,9 @@ class ResearchConfig:
     # Chat loop
     max_steps: int = 80
 
+    # DAG orchestration (feature flag — decision #4: default off)
+    use_dag: bool = False
+
     @classmethod
     def from_env(cls) -> "ResearchConfig":
         """Build a config instance from environment variables."""
@@ -77,6 +80,7 @@ class ResearchConfig:
             api_retry_base_delay=float(os.getenv("API_RETRY_BASE_DELAY", "1")),
             report_max_tokens=int(os.getenv("REPORT_MAX_TOKENS", "32768")),
             max_steps=int(os.getenv("MAX_STEPS", "80")),
+            use_dag=os.getenv("USE_DAG", "false").lower() in ("true", "1", "yes"),
         )
         logger.info(
             "Config loaded: model=%s report_model=%s target_searches=%d",

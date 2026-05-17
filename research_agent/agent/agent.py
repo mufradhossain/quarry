@@ -262,6 +262,19 @@ class ResearchAgent:
                   "subagent_max_steps": cfg.subagent_max_steps,
               })
 
+        # ── DAG execution branch (feature flag — decision #4) ────────────────
+        # When use_dag=True, the DAG orchestrator handles the entire research
+        # flow (planning → parallel research → critic → synthesis → report).
+        # The original round-based loop below is skipped entirely.
+        if cfg.use_dag:
+            async for event in self._execute_dag_research(
+                session_id=session_id,
+                plan=plan,
+                event_queue=event_queue,
+            ):
+                yield event
+            return  # DAG handled everything — skip round-based loop below
+
         # ── Phase 1: Target-driven research loop ──────────────────────────────
         round_num = 0
         while total_searches < cfg.target_searches and round_num < cfg.max_rounds:
@@ -774,6 +787,162 @@ Output ONLY a JSON array of objects with "query" and "domain_hint" string fields
             filtered = [queries[0]]
 
         return filtered
+
+    # ── DAG-based research execution ────────────────────────────────────────
+
+    async def _execute_dag_research(
+        self,
+        session_id: str,
+        plan: str,
+        event_queue: asyncio.Queue,
+    ) -> AsyncGenerator[SSEEvent, None]:
+        """Execute research using the DAG orchestrator (feature-flagged).
+
+        This is a complete self-contained flow:
+        1. Generate DAG from plan
+        2. Run orchestrator (parallel researchers + critic)
+        3. Synthesize findings
+        4. Write report
+        """
+        from research_agent.dag import DAGOrchestrator, build_dag
+        from research_agent.dag.registry import SEMAPHORES, AgentRole
+
+        yield text_event("\n[DAG MODE] Generating research plan as DAG...")
+
+        # Step 1: Build the DAG from the plan text
+        try:
+            dag = await build_dag(topic=plan)
+        except Exception as e:
+            yield error_event(f"DAG planning failed: {e}")
+            return
+
+        yield text_event(
+            f"  DAG created: {len(dag.nodes)} nodes, "
+            f"{len(dag.root_nodes)} root nodes for parallel execution."
+        )
+
+        # Save DAG for debugging
+        dag_path = OUTPUT_DIR / session_id / "dag.json"
+        dag_path.parent.mkdir(parents=True, exist_ok=True)
+        dag_path.write_text(dag.model_dump_json(indent=2), encoding="utf-8")
+        yield file_created_event("dag.json", len(dag.model_dump_json()))
+
+        # Step 2: Run the DAG orchestrator
+        yield text_event("\n[DAG MODE] Executing research nodes...")
+
+        orchestrator = DAGOrchestrator(
+            model_pool=self.model_pool,
+            tool_executor=self.tool_executor,
+            event_queue=event_queue,
+            output_dir=OUTPUT_DIR / session_id,
+        )
+
+        results = await orchestrator.execute(dag, session_id)
+
+        # Drain subagent events
+        while not event_queue.empty():
+            yield event_queue.get_nowait()
+
+        # Step 3: Collect findings into format expected by synthesis
+        all_findings: list[tuple[str, str]] = []
+        all_sources: list[dict] = []
+
+        for node_id, result in results.items():
+            if result.analysis:
+                all_findings.append((result.node.question, result.analysis.summary))
+            elif result.raw_findings:
+                all_findings.append((result.node.question, result.raw_findings))
+
+        # Save raw DAG results
+        raw_results_path = OUTPUT_DIR / session_id / "dag_results.json"
+        raw_results_path.write_text(
+            json.dumps(
+                {nid: r.model_dump() for nid, r in results.items()},
+                indent=2, default=str,
+            ),
+            encoding="utf-8",
+        )
+        yield file_created_event("dag_results.json", raw_results_path.stat().st_size)
+
+        # Summary stats
+        done = sum(1 for r in results.values() if r.status == "done")
+        failed = sum(1 for r in results.values() if r.status == "failed")
+        retried = sum(1 for r in results.values() if r.retry_count > 0)
+        avg_conf = (
+            sum(r.analysis.confidence for r in results.values() if r.analysis)
+            / max(1, sum(1 for r in results.values() if r.analysis))
+        )
+
+        yield text_event(
+            f"\n[DAG MODE] Research complete: {done} done, {failed} failed, "
+            f"{retried} retried. Avg confidence: {avg_conf:.2f}"
+        )
+
+        # Step 4: Synthesize + write report
+        yield text_event("\n[DAG MODE] Synthesizing findings...")
+
+        synthesizer = SynthesizerAgent(self.model_pool)
+        master_fact_sheet = await synthesizer.synthesize(plan, all_findings)
+
+        synthesis_path = OUTPUT_DIR / session_id / "synthesis.md"
+        synthesis_path.write_text(master_fact_sheet, encoding="utf-8")
+        yield file_created_event("synthesis.md", len(master_fact_sheet))
+
+        # Report writing — inline (same approach as existing Phase 2)
+        yield text_event("\n[DAG MODE] Writing final report...")
+
+        from research_agent.agent.prompts import (
+            get_outline_generation_prompt, get_section_writing_prompt,
+            get_iterative_refinement_prompt,
+        )
+
+        # Outline
+        outline_prompt = get_outline_generation_prompt(plan, master_fact_sheet)
+        outline_response = await self.report_pool.call(
+            messages=[{"role": "user", "content": outline_prompt}],
+            max_tokens=2048,
+        )
+        outline_content = outline_response.choices[0].message.content or ""
+        outline_sections = []
+        match = re.search(r'\[.*\]', outline_content, re.DOTALL)
+        if match:
+            try:
+                parsed = json.loads(match.group())
+                if isinstance(parsed, list) and all(isinstance(s, str) for s in parsed):
+                    outline_sections = parsed
+            except json.JSONDecodeError:
+                pass
+        if not outline_sections:
+            outline_sections = ["1. Executive Summary", "2. Introduction", "3. Main Findings", "4. Conclusions"]
+
+        yield text_event(f"  Outline: {len(outline_sections)} sections.")
+
+        # Section drafting
+        report_parts = []
+        for idx, section in enumerate(outline_sections):
+            yield text_event(f"  Drafting {idx+1}/{len(outline_sections)}: {section}...")
+            section_prompt = get_section_writing_prompt(
+                plan=plan,
+                outline=json.dumps(outline_sections, indent=2),
+                section_title=section,
+                relevant_findings=master_fact_sheet,
+            )
+            sec_resp = await self.report_pool.call(
+                messages=[{"role": "user", "content": section_prompt}],
+                max_tokens=self.config.report_max_tokens,
+            )
+            sec_text = sec_resp.choices[0].message.content or ""
+            report_parts.append(sec_text)
+
+        full_report = "\n\n".join(report_parts)
+        report_path = OUTPUT_DIR / session_id / "report.md"
+        report_path.write_text(full_report, encoding="utf-8")
+        yield file_created_event("report.md", len(full_report))
+        yield text_event(f"  Report written: {len(full_report):,} chars.")
+
+        # Transition to presentation
+        await update_session_state(session_id, "presentation", plan)
+        yield state_change_event("executing", "presentation")
 
     # ── Subagent batch execution ────────────────────────────────────────────
 
