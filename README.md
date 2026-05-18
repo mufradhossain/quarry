@@ -1,6 +1,8 @@
-# Research Agent v2
+# Quarry
 
-Autonomous deep-research system powered by LLM subagents. Given a research question, it plans, dispatches parallel subagents to search academic and web sources, synthesizes findings into a deduplicated fact sheet, and writes a publication-quality report with inline citations and charts.
+**Autonomous Research Intelligence Engine** — From raw information to structured knowledge.
+
+Quarry is an autonomous research engine that mines the web and academic world to produce publication-grade intelligence. It plans, dispatches parallel subagents to search academic and web sources, synthesizes findings into a deduplicated fact sheet, and writes a publication-quality report with inline citations and charts.
 
 ## Architecture
 
@@ -40,12 +42,20 @@ conda create -n researcher python=3.11 -y
 conda activate researcher
 pip install -r requirements.txt
 
-# 2. Configure .env (see Environment Variables below)
+# 2. Configure .env
 cp .env.example .env
-# Edit .env with your API keys
+# Edit .env with your API keys and LLM provider settings
 
-# 3. Run
-python -m research_agent.agent.agent -p "What is RAG? Search the web and give me sources."
+# 3. Start Jina Reader (required for web scraping)
+docker run -d -p 3000:3000 jinaai/reader:latest
+
+# 4a. Web UI — start backend + frontend
+uvicorn research_agent.api.server:app --reload
+cd frontend && npm install && npm run dev
+# Open http://localhost:5173
+
+# 4b. CLI — one-shot research
+python -m research_agent.agent.agent -p "your research question"
 ```
 
 ## Jina Reader Docker Setup
@@ -67,6 +77,23 @@ JINA_READER_URL=http://localhost:3000
 - The agent falls back to Tavily extract if Jina is unavailable
 
 ## Running Modes
+
+### Web UI (React + FastAPI)
+
+The recommended way to use Quarry. A 3-column interface with chat, execution progress, and report viewing.
+
+```bash
+# Terminal 1 — Backend (serves API on :8000)
+uvicorn research_agent.api.server:app --reload
+
+# Terminal 2 — Frontend dev server (proxies API calls to :8000)
+cd frontend
+npm install
+npm run dev
+# Open http://localhost:5173
+```
+
+In production, `npm run build` outputs to `frontend/dist/`, which FastAPI serves at `http://localhost:8000/static/`.
 
 ### Server (API + SSE streaming)
 
@@ -120,6 +147,8 @@ Control research depth via `TARGET_SEARCHES` in `.env`:
 | GET | `/api/sessions/{id}/traces` | Get tool call traces |
 | GET | `/api/sessions/{id}/outputs` | List generated files |
 | GET | `/api/sessions/{id}/outputs/{filename}` | Download file |
+| GET | `/api/sessions/{id}/events` | Replay past execution events |
+| GET | `/api/sessions/{id}/stats` | Session statistics |
 
 ## Output Structure
 
@@ -145,7 +174,7 @@ output/{session_id}/
 |----------|---------|-------------|
 | `BASE_URL` | `http://localhost:11434/v1` | OpenAI-compatible API base URL |
 | `API_KEY` | `ollama` | API key |
-| `MODEL` | `huihui_ai/qwen3.5-abliterated:9b` | Model name |
+| `MODEL` | *(provider-specific)* | Model name |
 | `REPORT_MODEL` | *(same as MODEL)* | Separate model for report writing |
 
 ### Research Parameters
@@ -228,9 +257,16 @@ output/{session_id}/
 
 ## API Keys
 
-See [SETUP.md](SETUP.md) for detailed API key setup instructions, including:
-
-- **LLM providers**: Groq (free tier), Ollama (local), or any OpenAI-compatible provider
-- **Search tools**: Tavily, Exa
-- **Academic APIs**: Semantic Scholar, PubMed, CORE, Papers With Code
-- **No key needed**: OpenAlex, arXiv, CrossRef, Unpaywall, Europe PMC
+| Service | Env Variable | Free? | Notes |
+|---------|-------------|-------|-------|
+| **LLM Provider** | `BASE_URL` + `API_KEY` | Varies | Ollama (free, local), Groq (free tier), OpenAI, etc. |
+| **Serper** | `SERPER_API_KEY` | 2,500 free/mo | Google search API |
+| **Tavily** | `TAVILY_API_KEY` | 1,000 free/mo | Web search + extraction |
+| **Exa** | `EXA_API_KEY` | Free tier | Semantic web search |
+| **Semantic Scholar** | `SEMANTIC_SCHOLAR_API_KEY` | Free | Academic paper search |
+| **Groq** | `GROQ_API_KEY` | Free tier | Used for citation validation |
+| **PubMed** | `PUBMED_API_KEY` | Free | Biomedical literature |
+| OpenAlex | — | Free | No key needed |
+| arXiv | — | Free | No key needed |
+| CrossRef | — | Free | No key needed |
+| Unpaywall | — | Free | Set `UNPAYWALL_EMAIL` |

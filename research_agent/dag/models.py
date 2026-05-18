@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import List, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 
 # ── Enums ─────────────────────────────────────────────────────────────────────
@@ -20,6 +20,8 @@ class NodeStatus(str, Enum):
 # ── DAG Structure ─────────────────────────────────────────────────────────────
 
 class DAGNode(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     id: str
     question: str
     depends_on: List[str] = []
@@ -29,6 +31,8 @@ class DAGNode(BaseModel):
 
 
 class ResearchDAG(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     topic: str
     nodes: List[DAGNode]
     root_nodes: List[str]
@@ -38,6 +42,8 @@ class ResearchDAG(BaseModel):
 # ── Agent Outputs ─────────────────────────────────────────────────────────────
 
 class QuestionAnalysis(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     node_id: str
     summary: str
     key_claims: List[str]
@@ -48,6 +54,8 @@ class QuestionAnalysis(BaseModel):
 
 
 class CriticReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     passes: bool
     confidence: float
     issues: List[str]
@@ -65,3 +73,29 @@ class NodeResult(BaseModel):
     critic_report: Optional[CriticReport] = None
     retry_count: int = 0  # per-node, max 2 (decision #7)
     status: NodeStatus = NodeStatus.PENDING
+
+
+def strict_json_schema(model: type[BaseModel]) -> dict:
+    """Generate a JSON schema compatible with Groq strict mode.
+
+    Groq strict mode requires:
+    1. additionalProperties: false on every object
+    2. All properties listed in required (even ones with defaults)
+    """
+    schema = model.model_json_schema()
+
+    def _fix(obj: dict) -> dict:
+        if obj.get("type") == "object" and "properties" in obj:
+            obj["additionalProperties"] = False
+            # Force all properties into required
+            obj["required"] = list(obj["properties"].keys())
+        for v in obj.values():
+            if isinstance(v, dict):
+                _fix(v)
+            elif isinstance(v, list):
+                for item in v:
+                    if isinstance(item, dict):
+                        _fix(item)
+        return obj
+
+    return _fix(schema)

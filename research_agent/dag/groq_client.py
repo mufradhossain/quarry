@@ -10,6 +10,7 @@ import asyncio
 import logging
 import os
 import random
+import threading
 
 from openai import AsyncOpenAI
 
@@ -29,6 +30,46 @@ def _get_client() -> AsyncOpenAI:
             api_key=os.getenv("API_KEY", ""),
         )
     return _client
+
+
+# ── Token tracking ──────────────────────────────────────────────────────────
+
+_token_lock = threading.Lock()
+_token_stats: dict[str, dict] = {}  # model_name -> {prompt, completion, requests, errors}
+
+
+def _record_tokens(model: str, prompt_tokens: int, completion_tokens: int) -> None:
+    with _token_lock:
+        if model not in _token_stats:
+            _token_stats[model] = {
+                "prompt_tokens": 0, "completion_tokens": 0,
+                "requests": 0, "errors": 0,
+            }
+        _token_stats[model]["prompt_tokens"] += prompt_tokens
+        _token_stats[model]["completion_tokens"] += completion_tokens
+        _token_stats[model]["requests"] += 1
+
+
+def _record_error(model: str) -> None:
+    with _token_lock:
+        if model not in _token_stats:
+            _token_stats[model] = {
+                "prompt_tokens": 0, "completion_tokens": 0,
+                "requests": 0, "errors": 0,
+            }
+        _token_stats[model]["errors"] += 1
+
+
+def get_token_stats() -> dict[str, dict]:
+    """Return a copy of per-model token usage stats."""
+    with _token_lock:
+        return {k: dict(v) for k, v in _token_stats.items()}
+
+
+def reset_token_stats() -> None:
+    """Clear all token stats."""
+    with _token_lock:
+        _token_stats.clear()
 
 
 async def groq_call(
@@ -68,8 +109,12 @@ async def groq_call(
     for attempt in range(max_retries):
         try:
             resp = await client.chat.completions.create(**params)
+            # Track token usage
+            if resp.usage:
+                _record_tokens(model, resp.usage.prompt_tokens, resp.usage.completion_tokens)
             return resp.choices[0].message.content
         except Exception as e:
+            _record_error(model)
             if "429" in str(e) and attempt < max_retries - 1:
                 wait = (2**attempt) + random.uniform(0, 1)
                 logger.warning(

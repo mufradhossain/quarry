@@ -18,8 +18,11 @@ logger = logging.getLogger(__name__)
 CRITIC_RESPONSE_FORMAT = {"type": "json_object"}
 
 CRITIC_SYSTEM = """\
-You are a research quality validator. Always respond with valid JSON only.
-Output this exact structure — no extra keys:
+You are a research quality validator for a SECONDARY RESEARCH system.
+The system can only search the web and academic databases — it cannot conduct
+field surveys, interviews, or primary data collection.
+
+Always respond with valid JSON only. Output this exact structure — no extra keys:
 {
   "passes": true or false,
   "confidence": 0.0 to 1.0,
@@ -27,7 +30,14 @@ Output this exact structure — no extra keys:
   "gaps": ["..."],
   "retry_needed": true or false,
   "retry_guidance": "..."
-}"""
+}
+
+IMPORTANT EVALUATION RULES:
+- This is desk/secondary research. Do NOT request primary data collection (surveys, interviews, field studies, experiments).
+- Accept findings that cite secondary sources (reports, studies, news articles, academic papers).
+- Only request retry if: claims are unsubstantiated, key facts are missing, or sources are clearly unreliable.
+- A confidence of 0.4+ with secondary sources is acceptable — do not demand higher certainty.
+- retry_guidance should suggest specific SEARCH QUERIES or TOPICS to investigate, not field methods."""
 
 
 async def validate(
@@ -62,7 +72,6 @@ async def validate(
         role=AgentRole.CRITIC,
         messages=messages,
         response_format=CRITIC_RESPONSE_FORMAT,
-        extra_params={"reasoning_effort": "default"},
     )
 
     # Manual validation — qwen3 doesn't support strict mode

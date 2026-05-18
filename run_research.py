@@ -3,6 +3,10 @@
 import asyncio
 import json
 import logging
+import os
+
+# Force UTF-8 on Windows — prevents cp1252 errors with non-ASCII content
+os.environ["PYTHONUTF8"] = "1"
 import sys
 import time
 import traceback

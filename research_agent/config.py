@@ -62,6 +62,13 @@ class ResearchConfig:
     # DAG orchestration (feature flag — decision #4: default off)
     use_dag: bool = False
 
+    # Research depth presets
+    RESEARCH_PRESETS = {
+        "quick": {"target_searches": 10, "max_rounds": 3},
+        "regular": {"target_searches": 30, "max_rounds": 8},
+        "deep": {"target_searches": 60, "max_rounds": 15},
+    }
+
     @classmethod
     def from_env(cls) -> "ResearchConfig":
         """Build a config instance from environment variables."""

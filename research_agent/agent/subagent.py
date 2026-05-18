@@ -20,7 +20,7 @@ from research_agent.api.sse import (
     error_event, text_event, progress_event,
 )
 from research_agent.tools import get_tools, FILE_OUTPUT_TOOLS
-from research_agent.core.tool_executor import ToolExecutor
+from research_agent.core.tool_executor import ToolExecutor, SEARCH_TOOLS
 
 logger = logging.getLogger(__name__)
 
@@ -100,15 +100,39 @@ class Subagent:
         tool_calls_made = 0
         steps_used = 0
         findings = ""
+        budget_exhausted_notified = False
 
         for step in range(self.max_steps):
             steps_used = step + 1
             await self._emit(progress_event(step + 1, self.max_steps))
 
+            # Filter search tools if budget is exhausted
+            budget = self.tool_executor.search_budget
+            current_tools = api_tools
+            if budget and budget.remaining <= 0:
+                current_tools = [
+                    t for t in api_tools
+                    if t["function"]["name"] not in SEARCH_TOOLS
+                ]
+                if not budget_exhausted_notified and current_tools:
+                    messages.append({
+                        "role": "user",
+                        "content": "[SYSTEM] Search budget exhausted. Stop searching. Synthesize your findings now using ### FINDINGS format.",
+                    })
+                    budget_exhausted_notified = True
+                # If no tools left, force summary
+                if not current_tools:
+                    findings = await self._force_summary(messages, session_id) or ""
+                    return SubagentResult(
+                        task=self.task, findings=findings,
+                        sources=all_sources, tool_calls_made=tool_calls_made,
+                        steps_used=steps_used, success=bool(findings),
+                    )
+
             try:
                 response = await self.model_pool.call(
                     messages=messages,
-                    tools=api_tools,
+                    tools=current_tools,
                     tool_choice="auto",
                     max_tokens=16384,
                 )
@@ -429,12 +453,9 @@ class Subagent:
 class CitationAgent:
     """Validates and improves citations in a research report.
 
-    Makes a single LLM call (no tools) with the report content and
-    available sources. Returns the improved report text.
+    Uses groq_call with gpt-oss-120b for strongest citation matching.
+    No longer depends on model_pool.
     """
-
-    def __init__(self, model_pool: ModelPool):
-        self.model_pool = model_pool
 
     async def validate_citations(
         self, report_content: str, sources: list[dict],
@@ -443,16 +464,18 @@ class CitationAgent:
 
         Returns the improved report text, or the original if the call fails.
         """
+        from research_agent.dag.groq_client import groq_call
+        from research_agent.dag.registry import AgentRole
+
         system_prompt = get_citation_prompt(report_content, sources)
 
         try:
-            response = await self.model_pool.call(
+            result = await groq_call(
+                role=AgentRole.WRITER,
                 messages=[{"role": "user", "content": system_prompt}],
                 max_tokens=32768,
             )
-            improved = response.choices[0].message.content or ""
-            # Strip model thinking/reasoning that leaked into output
-            improved = _strip_thinking(improved)
+            improved = _strip_thinking(result)
             # Sanity check — if the response is much shorter, it's probably not a full report
             if len(improved) < len(report_content) * 0.5:
                 logger.warning(

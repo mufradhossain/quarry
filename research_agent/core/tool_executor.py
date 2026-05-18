@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable
@@ -12,6 +13,48 @@ from research_agent.core.tracer import trace, get_session
 
 logger = logging.getLogger(__name__)
 
+
+# ── Search budget ───────────────────────────────────────────────────────────
+
+SEARCH_TOOLS = {
+    "serper_search", "serper_news", "serper_scholar",
+    "exa_search", "exa_find_similar", "exa_answer",
+    "jina_extract", "jina_crawl",
+    "openalex_search", "openalex_citations",
+    "semantic_scholar_search", "semantic_scholar_paper",
+    "semantic_scholar_recommendations",
+    "arxiv_search", "core_search", "crossref_search",
+    "google_scholar_search", "pubmed_search",
+    "unpaywall_lookup", "papers_with_code_search",
+}
+
+
+class SearchBudget:
+    """Thread-safe counter that caps total search tool calls."""
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self._count = 0
+        self._lock = threading.Lock()
+
+    @property
+    def remaining(self) -> int:
+        return max(0, self.limit - self._count)
+
+    @property
+    def used(self) -> int:
+        return self._count
+
+    def try_consume(self) -> bool:
+        """Attempt to consume one search slot. Returns False if budget exhausted."""
+        with self._lock:
+            if self._count >= self.limit:
+                return False
+            self._count += 1
+            return True
+
+
+# ── ToolResult ──────────────────────────────────────────────────────────────
 
 @dataclass
 class ToolResult:
@@ -30,13 +73,14 @@ class ToolExecutor:
     - Semaphore limits concurrency (default 3)
     - write_file calls are serialized via a lock
     - Rate limiting is applied per-tool before execution
-    - _coerce_args imported at call time to avoid circular imports
+    - Optional SearchBudget caps total search tool calls
     """
 
-    def __init__(self, max_parallel: int = 3):
+    def __init__(self, max_parallel: int = 3, search_budget: SearchBudget | None = None):
         self._semaphore = asyncio.Semaphore(max_parallel)
         self._write_lock = asyncio.Lock()
         self._rate_limiter = RateLimiterRegistry()
+        self.search_budget = search_budget
         self.total_calls = 0
         self.total_duration_ms = 0
         self.calls_by_tool: dict[str, int] = {}
@@ -116,6 +160,21 @@ class ToolExecutor:
         on_result: Callable[[ToolResult], None] | None,
     ) -> ToolResult:
         """Execute tool in thread with rate limiting, build ToolResult."""
+        # Check search budget before executing search tools
+        if fn_name in SEARCH_TOOLS and self.search_budget:
+            if not self.search_budget.try_consume():
+                tr = ToolResult(
+                    tool_call_id=tc_id,
+                    tool_name=fn_name,
+                    args=fn_args,
+                    result=f"Search budget exhausted ({self.search_budget.limit} searches used). "
+                           f"Synthesize findings from existing data.",
+                    duration_ms=0,
+                )
+                if on_result:
+                    await on_result(tr)
+                return tr
+
         start_time = time.time()
 
         # Run in thread (rate limiter blocks the thread, not the event loop)

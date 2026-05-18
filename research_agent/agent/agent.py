@@ -36,10 +36,20 @@ from research_agent.api.sse import (
 )
 from research_agent.agent.subagent import Subagent, SubagentResult, CitationAgent
 from research_agent.agent.synthesizer import SynthesizerAgent
+from research_agent.agent.section_mapper import map_sections, get_section_findings, get_section_sources
 from research_agent.core.tool_executor import ToolExecutor, ToolResult
 from research_agent.core.tracer import trace, set_session
 
 logger = logging.getLogger(__name__)
+
+
+# ── Depth presets (module-level so test scripts can patch) ──────────────────
+
+DEPTH_PRESETS = {
+    "quick":   dict(target_searches=20,  max_rounds=3,  queries_per_round=3, subagent_max_steps=8),
+    "regular": dict(target_searches=100, max_rounds=8,  queries_per_round=4, subagent_max_steps=15),
+    "deep":    dict(target_searches=250, max_rounds=15, queries_per_round=5, subagent_max_steps=20),
+}
 
 
 
@@ -127,10 +137,13 @@ class ResearchAgent:
             base_delay=self.config.api_retry_base_delay,
         )
 
-        # Separate model pool for report writing (stronger model, same provider)
-        report_model_name = self.config.report_model or model_name
+        # Separate model pool for report writing — always uses Groq with gpt-oss-120b
+        # for best writing quality, regardless of the research model.
+        groq_url = os.getenv("GROQ_BASE_URL", os.getenv("BASE_URL", "https://api.groq.com/openai/v1"))
+        groq_key = os.getenv("GROQ_API_KEY", os.getenv("API_KEY", ""))
+        groq_client = OpenAI(base_url=groq_url, api_key=groq_key)
         self.report_pool = ModelPool(
-            self.client, [report_model_name],
+            groq_client, ["openai/gpt-oss-120b"],
             max_retries=self.config.api_retry_attempts,
             base_delay=self.config.api_retry_base_delay,
         )
@@ -218,12 +231,7 @@ class ResearchAgent:
             return
 
         # ── Depth-mode config override ─────────────────────────────────────────
-        _DEPTH_PRESETS = {
-            "quick":   dict(target_searches=20,  max_rounds=3,  queries_per_round=3, subagent_max_steps=8),
-            "regular": dict(target_searches=100, max_rounds=8,  queries_per_round=4, subagent_max_steps=15),
-            "deep":    dict(target_searches=250, max_rounds=15, queries_per_round=5, subagent_max_steps=20),
-        }
-        preset = _DEPTH_PRESETS.get(depth, _DEPTH_PRESETS["deep"])
+        preset = DEPTH_PRESETS.get(depth, DEPTH_PRESETS["deep"])
         cfg = dataclasses.replace(self.config, **preset)
 
         yield text_event(
@@ -495,17 +503,15 @@ Output ONLY a JSON array of objects with "query" and "domain_hint" string fields
             f"Phase 1.6: Thematic Synthesis (Master Fact Sheet)\n"
             f"{'='*60}"
         )
-        synthesizer = SynthesizerAgent(self.model_pool)
+        synthesizer = SynthesizerAgent()
         master_fact_sheet = await synthesizer.synthesize(plan, all_findings)
-        
+
         # Save synthesis
         synthesis_path = OUTPUT_DIR / session_id / "synthesis.md"
         synthesis_path.write_text(master_fact_sheet, encoding="utf-8")
         yield file_created_event("synthesis.md", len(master_fact_sheet))
-        
-        yield text_event("  Master Fact Sheet created. Ready for report writing.")
 
-        # ── Phase 2.1: Outline Generation ───────────────────────────────────────
+        yield text_event("  Master Fact Sheet created. Ready for report writing.")
         trace("agent", "phase_transition", phase="outline_generation",
               total_searches=total_searches, total_subagents=total_subagents,
               findings_count=len(all_findings))
@@ -542,6 +548,24 @@ Output ONLY a JSON array of objects with "query" and "domain_hint" string fields
             
         yield text_event(f"  Outline generated with {len(outline_sections)} sections.")
 
+        # ── Phase 2.1b: Map Findings to Sections ─────────────────────────────
+        trace("agent", "phase_transition", phase="section_mapping",
+              sections=len(outline_sections), findings=len(all_findings),
+              sources=len(all_sources))
+        yield text_event(
+            f"\n{'='*60}\n"
+            f"Phase 2.1b: Mapping Findings to Report Sections\n"
+            f"{'='*60}"
+        )
+
+        section_maps = await map_sections(outline_sections, all_findings, all_sources)
+        # Index by section_index for quick lookup
+        maps_by_section = {sm.section_index: sm for sm in section_maps}
+        yield text_event(
+            f"  Mapped {len(all_findings)} findings and {len(all_sources)} sources "
+            f"across {len(outline_sections)} sections."
+        )
+
         # ── Phase 2.2: Section-by-Section Drafting ──────────────────────────────
         trace("agent", "phase_transition", phase="section_drafting")
         yield text_event(
@@ -552,34 +576,36 @@ Output ONLY a JSON array of objects with "query" and "domain_hint" string fields
 
         report_draft_parts = []
         total_sections = len(outline_sections)
-        
-        # Build sources reference list
-        sources_list = ""
-        if all_sources:
-            seen_urls = set()
-            source_lines = []
-            for i, s in enumerate(all_sources, 1):
-                url = s.get("url", "")
-                title = s.get("title", "Source")
-                if url and url not in seen_urls:
-                    seen_urls.add(url)
-                    source_lines.append(f"[{i}] {title} — {url}")
-            if source_lines:
-                sources_list = (
-                    "## Sources Reference (use for inline citations)\n\n"
-                    + "\n".join(source_lines[:200])
-                )
 
         from research_agent.agent.subagent import _strip_thinking
         for idx, section in enumerate(outline_sections):
             yield text_event(f"  Drafting section {idx+1}/{total_sections}: {section}...")
+
+            # Build section-specific context: master fact sheet overview + raw findings + sources
+            sm = maps_by_section.get(idx)
+            section_raw_findings = get_section_findings(sm, all_findings) if sm else ""
+            section_sources = get_section_sources(sm, all_sources) if sm else ""
+
+            # Combine: overview (fact sheet) + detailed raw findings + source list
+            relevant_context = master_fact_sheet
+            if section_raw_findings:
+                relevant_context += (
+                    "\n\n## Detailed Raw Findings for This Section\n"
+                    + section_raw_findings
+                )
+            if section_sources:
+                relevant_context += (
+                    "\n\n## Sources for This Section (cite these inline)\n"
+                    + section_sources
+                )
+
             section_prompt = get_section_writing_prompt(
                 plan=plan,
                 outline=json.dumps(outline_sections, indent=2),
                 section_title=section,
-                relevant_findings=master_fact_sheet + f"\n\n{sources_list}"
+                relevant_findings=relevant_context
             )
-            
+
             sec_response = await self.report_pool.call(
                 messages=[{"role": "user", "content": section_prompt}],
                 max_tokens=self.config.report_max_tokens,
@@ -658,7 +684,7 @@ Output ONLY a JSON array of objects with "query" and "domain_hint" string fields
             synthesis_path = OUTPUT_DIR / session_id / "synthesis.md"
             master_findings = synthesis_path.read_text(encoding="utf-8") if synthesis_path.exists() else ""
             
-            synthesizer = SynthesizerAgent(self.model_pool)
+            synthesizer = SynthesizerAgent()
             audit_results = await synthesizer.audit_report(report_content, master_findings)
             
             # Save audit
@@ -688,7 +714,7 @@ Output ONLY a JSON array of objects with "query" and "domain_hint" string fields
                         seen_urls.add(s["url"])
                         unique_sources.append(s)
 
-                citation_agent = CitationAgent(self.model_pool)
+                citation_agent = CitationAgent()
                 improved_report = await citation_agent.validate_citations(
                     report_content, unique_sources,
                 )
@@ -806,8 +832,13 @@ Output ONLY a JSON array of objects with "query" and "domain_hint" string fields
         """
         from research_agent.dag import DAGOrchestrator, build_dag
         from research_agent.dag.registry import SEMAPHORES, AgentRole
+        from research_agent.core.tool_executor import SearchBudget
 
         yield text_event("\n[DAG MODE] Generating research plan as DAG...")
+
+        # Set search budget on the shared tool executor
+        budget = SearchBudget(limit=self.config.target_searches)
+        self.tool_executor.search_budget = budget
 
         # Step 1: Build the DAG from the plan text
         try:
@@ -827,7 +858,7 @@ Output ONLY a JSON array of objects with "query" and "domain_hint" string fields
         dag_path.write_text(dag.model_dump_json(indent=2), encoding="utf-8")
         yield file_created_event("dag.json", len(dag.model_dump_json()))
 
-        # Step 2: Run the DAG orchestrator
+        # Step 2: Run the DAG orchestrator (non-blocking so events stream live)
         yield text_event("\n[DAG MODE] Executing research nodes...")
 
         orchestrator = DAGOrchestrator(
@@ -837,11 +868,25 @@ Output ONLY a JSON array of objects with "query" and "domain_hint" string fields
             output_dir=OUTPUT_DIR / session_id,
         )
 
-        results = await orchestrator.execute(dag, session_id)
+        orch_task = asyncio.create_task(orchestrator.execute(dag, session_id))
 
-        # Drain subagent events
+        # Stream events while orchestrator runs
+        while not orch_task.done():
+            while not event_queue.empty():
+                try:
+                    yield event_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+            await asyncio.sleep(0.3)
+
+        results = orch_task.result()
+
+        # Final drain
         while not event_queue.empty():
-            yield event_queue.get_nowait()
+            try:
+                yield event_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
 
         # Step 3: Collect findings into format expected by synthesis
         all_findings: list[tuple[str, str]] = []
@@ -849,7 +894,15 @@ Output ONLY a JSON array of objects with "query" and "domain_hint" string fields
 
         for node_id, result in results.items():
             if result.analysis:
-                all_findings.append((result.node.question, result.analysis.summary))
+                a = result.analysis
+                finding_text = a.summary
+                if a.key_claims:
+                    finding_text += "\n\nKey claims:\n" + "\n".join(f"- {c}" for c in a.key_claims)
+                if a.sources:
+                    finding_text += "\n\nSources:\n" + "\n".join(f"- {s}" for s in a.sources)
+                    all_sources.extend({"url": s, "node": node_id} for s in a.sources)
+                finding_text += f"\n\nConfidence: {a.confidence:.2f}"
+                all_findings.append((result.node.question, finding_text))
             elif result.raw_findings:
                 all_findings.append((result.node.question, result.raw_findings))
 
@@ -881,7 +934,7 @@ Output ONLY a JSON array of objects with "query" and "domain_hint" string fields
         # Step 4: Synthesize + write report
         yield text_event("\n[DAG MODE] Synthesizing findings...")
 
-        synthesizer = SynthesizerAgent(self.model_pool)
+        synthesizer = SynthesizerAgent()
         master_fact_sheet = await synthesizer.synthesize(plan, all_findings)
 
         synthesis_path = OUTPUT_DIR / session_id / "synthesis.md"
@@ -917,15 +970,37 @@ Output ONLY a JSON array of objects with "query" and "domain_hint" string fields
 
         yield text_event(f"  Outline: {len(outline_sections)} sections.")
 
+        # Section mapping — map findings to sections for focused writing
+        yield text_event("  Mapping findings to sections...")
+        section_maps = await map_sections(outline_sections, all_findings, all_sources)
+        maps_by_section = {sm.section_index: sm for sm in section_maps}
+
         # Section drafting
         report_parts = []
         for idx, section in enumerate(outline_sections):
             yield text_event(f"  Drafting {idx+1}/{len(outline_sections)}: {section}...")
+
+            sm = maps_by_section.get(idx)
+            section_raw_findings = get_section_findings(sm, all_findings) if sm else ""
+            section_sources = get_section_sources(sm, all_sources) if sm else ""
+
+            relevant_context = master_fact_sheet
+            if section_raw_findings:
+                relevant_context += (
+                    "\n\n## Detailed Raw Findings for This Section\n"
+                    + section_raw_findings
+                )
+            if section_sources:
+                relevant_context += (
+                    "\n\n## Sources for This Section (cite these inline)\n"
+                    + section_sources
+                )
+
             section_prompt = get_section_writing_prompt(
                 plan=plan,
                 outline=json.dumps(outline_sections, indent=2),
                 section_title=section,
-                relevant_findings=master_fact_sheet,
+                relevant_findings=relevant_context,
             )
             sec_resp = await self.report_pool.call(
                 messages=[{"role": "user", "content": section_prompt}],
@@ -939,6 +1014,51 @@ Output ONLY a JSON array of objects with "query" and "domain_hint" string fields
         report_path.write_text(full_report, encoding="utf-8")
         yield file_created_event("report.md", len(full_report))
         yield text_event(f"  Report written: {len(full_report):,} chars.")
+
+        # ── DAG Phase: Quality Audit ──────────────────────────────────────────
+        report_path = OUTPUT_DIR / session_id / "report.md"
+        if report_path.exists():
+            yield text_event("\n[DAG MODE] Performing quality audit...")
+            report_content = report_path.read_text(encoding="utf-8")
+
+            synthesis_path = OUTPUT_DIR / session_id / "synthesis.md"
+            master_findings = synthesis_path.read_text(encoding="utf-8") if synthesis_path.exists() else ""
+
+            synthesizer = SynthesizerAgent()
+            audit_results = await synthesizer.audit_report(report_content, master_findings)
+
+            audit_path = OUTPUT_DIR / session_id / "audit.json"
+            audit_path.write_text(json.dumps(audit_results, indent=2), encoding="utf-8")
+
+            score = audit_results.get("score", "N/A")
+            yield text_event(f"  Audit complete. Quality Score: {score}/100")
+            if audit_results.get("hallucinations"):
+                yield text_event(f"  Warning: {len(audit_results['hallucinations'])} possible hallucinations")
+            if audit_results.get("omissions"):
+                yield text_event(f"  Note: {len(audit_results['omissions'])} critical findings may be omitted")
+
+        # ── DAG Phase: Citation Validation ─────────────────────────────────────
+        if report_path.exists():
+            yield text_event("\n[DAG MODE] Validating citations...")
+            try:
+                report_content = report_path.read_text(encoding="utf-8")
+                seen_urls = set()
+                unique_sources = []
+                for s in all_sources:
+                    url = s.get("url", "")
+                    if url and url not in seen_urls:
+                        seen_urls.add(url)
+                        unique_sources.append(s)
+
+                citation_agent = CitationAgent()
+                improved_report = await citation_agent.validate_citations(
+                    report_content, unique_sources,
+                )
+                report_path.write_text(improved_report, encoding="utf-8")
+                yield text_event("  Citation validation complete.")
+            except Exception as e:
+                logger.warning("DAG citation validation failed: %s", e)
+                yield text_event("  Citation validation skipped due to error.")
 
         # Transition to presentation
         await update_session_state(session_id, "presentation", plan)
@@ -1154,6 +1274,17 @@ Output ONLY a JSON array of objects with "query" and "domain_hint" string fields
             # No tool calls -> done
             if not msg.tool_calls:
                 answer = msg.content or ""
+
+                # Auto-detect finalized plan in planning phase
+                if state == "planning" and "<<<PLAN_READY>>>" in answer:
+                    plan_text = answer.split("<<<PLAN_READY>>>")[0].strip()
+                    if plan_text:
+                        await update_session_state(session_id, "planning", plan_text)
+                        logger.info("Auto-saved finalized plan for session %s (%d chars)",
+                                    session_id, len(plan_text))
+                    # Strip the marker from the visible response
+                    answer = answer.replace("<<<PLAN_READY>>>", "").strip()
+
                 await add_message(session_id, "assistant", answer)
                 return answer
 

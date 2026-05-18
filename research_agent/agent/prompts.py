@@ -47,7 +47,13 @@ Structure the plan with:
 ### Step 3 — Iterate
 Refine based on user feedback before marking the plan as ready.
 
-When the plan is approved, present it clearly formatted and confirm it is ready for execution.
+### Step 4 — Finalize
+When the user approves the plan (or says "go ahead", "looks good", "execute", etc.):
+1. Present the FINAL version of the plan clearly formatted
+2. End your message with this exact marker on its own line:
+   <<<PLAN_READY>>>
+   This signals the system that the plan is finalized and ready for execution.
+   Do NOT include this marker unless the plan is truly finalized.
 {plan_section}
 """
 

@@ -1,1 +1,18 @@
-/* Handled by variables.css and App.css */
+@import './styles/variables.css';
+@import './styles/layout.css';
+@import './styles/sidebar.css';
+@import './styles/chat.css';
+@import './styles/right-panel.css';
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  height: 100%;
+  font-family: var(--font);
+  background: var(--bg-page);
+  color: var(--text-primary);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+#root { height: 100%; }

@@ -11,7 +11,7 @@ import json
 import logging
 
 from research_agent.dag.groq_client import groq_call
-from research_agent.dag.models import DAGNode, ResearchDAG
+from research_agent.dag.models import DAGNode, ResearchDAG, strict_json_schema
 from research_agent.dag.registry import AgentRole
 
 logger = logging.getLogger(__name__)
@@ -23,7 +23,7 @@ PLANNER_RESPONSE_FORMAT = {
     "json_schema": {
         "name": "ResearchDAG",
         "strict": True,
-        "schema": ResearchDAG.model_json_schema(),
+        "schema": strict_json_schema(ResearchDAG),
     },
 }
 
@@ -56,6 +56,7 @@ async def build_dag(topic: str, clarifications: str = "") -> ResearchDAG:
                 role=AgentRole.PLANNER,
                 messages=messages,
                 response_format=PLANNER_RESPONSE_FORMAT,
+                max_tokens=32768,
             )
             return ResearchDAG.model_validate_json(raw)
         except Exception as e:
@@ -101,9 +102,29 @@ async def extend_dag(dag: ResearchDAG, gaps: list[str]) -> list[DAGNode]:
     try:
         data = json.loads(raw)
         nodes_data = data if isinstance(data, list) else data.get("nodes", [])
-        return [
-            DAGNode(**n) for n in nodes_data if n.get("id") not in existing_ids
-        ]
+        # Forgiving parser: strip extra fields, coerce types
+        valid_nodes = []
+        for n in nodes_data:
+            if not isinstance(n, dict) or n.get("id") in existing_ids:
+                continue
+            # Only keep fields DAGNode accepts
+            cleaned = {
+                "id": str(n.get("id", f"ext_{len(valid_nodes)}")),
+                "question": str(n.get("question", n.get("type", ""))),
+                "depends_on": list(n.get("depends_on", [])),
+                "apis_to_use": list(n.get("apis_to_use", [])),
+            }
+            # Coerce priority to int
+            try:
+                cleaned["priority"] = int(n.get("priority", 2))
+            except (ValueError, TypeError):
+                cleaned["priority"] = 2
+            cleaned["estimated_complexity"] = str(n.get("estimated_complexity", "medium"))
+            # Normalize complexity to valid values
+            if cleaned["estimated_complexity"] not in ("low", "medium", "high"):
+                cleaned["estimated_complexity"] = "medium"
+            valid_nodes.append(DAGNode(**cleaned))
+        return valid_nodes
     except Exception as e:
         logger.error("DAG extension parse failed: %s", e)
         return []

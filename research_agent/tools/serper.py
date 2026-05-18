@@ -67,8 +67,8 @@ TOOLS = [
         "function": {
             "name": "serper_search",
             "description": (
-                "Search the web using Google via Serper. Returns results with titles, "
-                "URLs, and snippets. Direct replacement for tavily_search."
+                "Search the web using Google via Serper. Returns up to 10 results per call. "
+                "Use 'page' parameter to get more results (page=1,2,3...). Each page costs 1 credit."
             ),
             "parameters": {
                 "type": "object",
@@ -76,7 +76,11 @@ TOOLS = [
                     "query": {"type": "string", "description": "Search query"},
                     "num": {
                         "type": "integer",
-                        "description": "Number of results (10 = 1 credit, 20+ = 2 credits). Default: 10",
+                        "description": "Number of results per page (max 10). Default: 10",
+                    },
+                    "page": {
+                        "type": "integer",
+                        "description": "Page number for pagination (1, 2, 3...). Each page returns up to 10 results.",
                     },
                     "gl": {
                         "type": "string",
@@ -156,6 +160,8 @@ def execute(name: str, args: dict) -> str:
         payload = {"q": args["query"]}
         if "num" in args:
             payload["num"] = args["num"]
+        if "page" in args:
+            payload["page"] = args["page"]
         if "gl" in args:
             payload["gl"] = args["gl"]
         if "hl" in args:
